@@ -1,0 +1,118 @@
+#In R studio
+# Load libraries
+library(DESeq2)
+library(biomaRt)
+
+#Import count matrix
+# If not already downloaded, you can use:
+#download.file(https://ftp.ncbi.nlm.nih.gov/geo/series/GSE164nnn/GSE164669/suppl/GSE164669_Bulk_RNASeq_featurecounts_matrix.txt.gz)
+
+# Read full table
+#file has more data columns than header names so do it like this
+counts <- read.delim("GSE164669_Bulk_RNASeq_featurecounts_matrix.txt.gz",
+                     header = TRUE,
+                     comment.char = "#")  # ignore the first program header line
+
+# Set gene IDs as rownames
+rownames(counts) <- counts$Geneid
+
+# Keep only the sample columns (drop Chr, Start, End, Strand, Length)
+counts <- counts[, 7:ncol(counts)]
+# Check the result
+head(counts)
+dim(counts)
+
+#prepare sample info (metadata)
+#DESeq2 expects the column names of the count matrix and the row names of the sample information table to match exactly.
+sample_info <- data.frame(
+  row.names = colnames(counts),
+  condition = c("Control", "Control", "Knockout", "Knockout")
+)
+#create deseq2 object
+#condition tells deseq2 which experimental group each condition belongs to
+dds <- DESeqDataSetFromMatrix(countData = counts,
+                              colData = sample_info,
+                              design = ~ condition)
+
+#Run differential expression analysis
+#estimate dispersion/variance, do negative normal distribution
+dds <- DESeq(dds)
+#measures log2fold changes
+res <- results(dds)
+
+#Filter significant genes: padj < 0.05 & |log2FC| >= 1
+resSig <- res[!is.na(res$padj) & !is.na(res$log2FoldChange) &
+                res$padj < 0.05 & abs(res$log2FoldChange) >= 1, ]
+
+resSigDF <- as.data.frame(resSig)
+
+#Clean up Ensembl IDs (remove version numbers like ".1", ".5", etc.)
+resSigDF$ensembl_id <- sub("\\.\\d+$", "", rownames(resSigDF))
+
+#  Annotate with gene symbols using biomaRt
+ensembl <- useEnsembl(biomart = "ensembl", dataset = "mmusculus_gene_ensembl")
+
+gene_info <- getBM(attributes = c('ensembl_gene_id', 'mgi_symbol'),
+                   filters = 'ensembl_gene_id',
+                   values = resSigDF$ensembl_id,
+                   mart = ensembl)
+
+#Tells merge() which columns to match between the two data frames.
+#It will match resSigDF$ensembl_id to gene_info$ensembl_gene_id
+resSigDF <- merge(resSigDF, gene_info,
+                  by.x = "ensembl_id",
+                  by.y = "ensembl_gene_id",
+                  all.x = TRUE)
+
+# Reorder columns for clarity
+resSigDF <- resSigDF[, c("ensembl_id", "mgi_symbol", "baseMean",
+"log2FoldChange",
+                         "lfcSE", "stat", "pvalue", "padj")]
+
+
+#Save significant results to CSV
+write.csv(resSigDF, "deseq2_results_significant_with_symbols.csv",
+row.names = FALSE)
+
+
+# Some genes go up (upregulated), some go down (downregulated).
+# g:Profiler tells you what these genes do and what biological processes or pathways they belong to
+install.packages(“gprofiler”)
+library(gprofiler2)
+
+#upregulated genes 
+up_genes <- resSigDF$mgi_symbol[resSigDF$log2FoldChange > 1 & !is.na(resSigDF$mgi_symbol)]
+up_enrich <- gost(up_genes, organism = "mmusculus", significant = TRUE)
+
+# Downregulated genes
+down_genes <- resSigDF$mgi_symbol[resSigDF$log2FoldChange < -1 & !is.na(resSigDF$mgi_symbol)]
+down_enrich <- gost(down_genes, organism = "mmusculus", significant = TRUE)
+
+# Select top columns to display
+up_table <- up_enrich$result[, c("term_name", "source", "p_value", "intersection_size")]
+
+# Optionally sort by significance
+up_table <- up_table[order(up_table$p_adjust), ]
+
+# View top 10 terms
+head(up_table, 10)
+
+# Save to CSV
+write.csv(up_table, "upregulated_pathways.csv", row.names = FALSE)
+
+down_table <- down_enrich$result[, c("term_name", "source", "p_value", "intersection_size")]
+down_table <- down_table[order(down_table$p_adjust), ]
+
+# View top 10 terms
+head(down_table, 10)
+
+# Save to CSV
+write.csv(down_table, "downregulated_pathways.csv", row.names = FALSE)
+
+
+
+
+
+
+
+
